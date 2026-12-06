@@ -1,0 +1,9 @@
+import {
+  "moonbitlang/core/simd",
+}
+
+pkgtype(kind: "executable")
+
+options(
+  "allow-experimental-packages": [ "moonbitlang/core/simd" ],
+)

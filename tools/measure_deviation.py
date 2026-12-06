@@ -11,16 +11,30 @@ the one that is patched and run.  The tracked sources are therefore left
 exactly as they were, and the measurement can be taken on a read only
 checkout.
 
+With `--stockham` the copy runs the Stockham autosort of `stockham.mbt`
+instead of the prime factor transform of `mixed_radix.mbt`.  The two are the
+same transform, so the margin of the Stockham against the original is the
+number that says whether the reformulation keeps the accuracy of the port.
+
+With `--f32` the copy runs the single precision path of `f32.mbt`: the
+complex transforms of the parity cases are computed in single precision
+instead of double precision, and every other case keeps the double precision
+path.  The ratio is then the margin of the single precision path against the
+original, which is the number that the precision contract of that path needs.
+
 A ratio well below 1 means that the port reproduces the original with a
 comfortable margin.
 
 Usage::
 
     python tools/measure_deviation.py
+    python tools/measure_deviation.py --stockham
+    python tools/measure_deviation.py --f32
 """
 
 from __future__ import annotations
 
+import argparse
 import pathlib
 import re
 import shutil
@@ -61,8 +75,20 @@ SCALE_NEW = """  let mut worst = Float::from_double(0.0)
   while i < expected.length() {
     let magnitude"""
 
+# The switch of the implementation, in `stockham.mbt`.
+STOCKHAM_OLD = "let use_stockham : Bool = false"
 
-def patch() -> pathlib.Path:
+STOCKHAM_NEW = "let use_stockham : Bool = true"
+
+# The constructor of the complex transform, in the generated parity test.
+# Every complex transform of the parity cases is a `FftComplex`, so the
+# replacement turns the complex cases into single precision ones.
+F32_OLD = "FftComplex::new("
+
+F32_NEW = "FftComplex::new_f32("
+
+
+def patch(stockham: bool, f32: bool) -> pathlib.Path:
     """Copies the module into a shadow directory and instruments the copy.
 
     The tracked sources of the port are not touched, so that the measurement
@@ -85,12 +111,43 @@ def patch() -> pathlib.Path:
         )
     text = text.replace(OLD, NEW, 1)
     text = text.replace(SCALE, SCALE_NEW, 1)
+    if f32:
+        if F32_OLD not in text:
+            raise SystemExit(
+                "the parity test does not have the expected complex transform, "
+                "regenerate it with tools/gen_parity.py first"
+            )
+        text = text.replace(F32_OLD, F32_NEW)
     parity.write_text(text, encoding="utf-8", newline="")
+    if stockham:
+        source = SHADOW / "stockham.mbt"
+        text = source.read_text(encoding="utf-8")
+        if STOCKHAM_OLD not in text:
+            raise SystemExit(
+                "the Stockham autosort does not have the expected switch, the "
+                "measurement of its margin is not possible"
+            )
+        text = text.replace(STOCKHAM_OLD, STOCKHAM_NEW, 1)
+        source.write_text(text, encoding="utf-8", newline="")
     return SHADOW
 
 
 def main() -> None:
-    module = patch()
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument(
+        "--stockham",
+        action="store_true",
+        help="measure the margin of the Stockham autosort instead",
+    )
+    parser.add_argument(
+        "--f32",
+        action="store_true",
+        help="measure the margin of the single precision path instead",
+    )
+    args = parser.parse_args()
+    if args.stockham and args.f32:
+        parser.error("--stockham and --f32 are two different implementations")
+    module = patch(args.stockham, args.f32)
     proc = subprocess.run(
         ["moon", "test"],
         cwd=str(module),
@@ -108,6 +165,13 @@ def main() -> None:
         if m:
             ratios.append(float(m.group(1)))
     ratios = [r for r in ratios if r == r]
+    if args.f32:
+        implementation = "single precision"
+    elif args.stockham:
+        implementation = "stockham"
+    else:
+        implementation = "prime factor"
+    print("implementation:", implementation)
     print("moon test exit:", proc.returncode)
     print("cases with a deviation report:", len(ratios))
     if ratios:

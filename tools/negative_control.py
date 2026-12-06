@@ -1,10 +1,11 @@
-"""Negative control for the kernel tests of `moonbit_fft/kernel_wbtest.mbt`.
+"""Negative control for the kernel tests of `moonbit_fft/kernel_wbtest.mbt`
+and for the twiddle table of `moonbit_fft/twiddle_wbtest.mbt`.
 
 It breaks the kernel on purpose and checks that the test suite turns red, so
 that a green suite is known to mean something.  Afterwards the files are
 restored byte by byte and their checksums are verified.
 
-There are seven negative controls:
+There are eight negative controls:
 
 * the constants of the small transform of the radix 13,
 * the structure of the small transform of the radix 13,
@@ -14,7 +15,11 @@ There are seven negative controls:
 * the plan cache itself: without it every call builds its plan again, which
   is correct but slow, so the tests have to notice,
 * the positions of the butterflies of the radix 13,
-* the dispatch of the stages, which picks the kernel of a radix and a twist.
+* the dispatch of the stages, which picks the kernel of a radix and a twist,
+* the twiddle factors of the rotation of the real valued transforms, which
+  the table of `twiddle.mbt` holds: the sign of the recurrence is part of
+  their values, so a table that carries the other sign is a table of the
+  conjugate rotation.
 
 and one **stress** control, which is the other way round: with a tiny plan
 cache budget the cache drops and rebuilds its plans over and over again, and
@@ -46,8 +51,10 @@ ROOT = Path(__file__).resolve().parent.parent
 MODULE = ROOT / "moonbit_fft"
 TARGET = MODULE / "mixed_radix.mbt"
 KERNELS = MODULE / "kernels.mbt"
+TWIDDLE = MODULE / "twiddle.mbt"
 BACKUP = ROOT / "build" / "mixed_radix.mbt.negative_control_backup"
 BACKUP_KERNELS = ROOT / "build" / "kernels.mbt.negative_control_backup"
+BACKUP_TWIDDLE = ROOT / "build" / "twiddle.mbt.negative_control_backup"
 
 # The header of the butterfly of the radix 13 with the twist 1.  The
 # butterflies are generated per radix and per twist, so the anchors have to
@@ -102,6 +109,14 @@ BUDGET_TINY = "let plan_cache_budget : Int32 = 1000\n"
 CACHE = "      plan_cache[index] = Some(plan)\n"
 CACHE_BROKEN = "      plan_cache[index] = None\n"
 
+# The recurrence of the twiddle factors of the rotation.  The table has to
+# hold the values of the recurrence of the original, and the sign of the
+# recurrence is part of those values: with the other sign the table holds the
+# conjugate rotation, and the spectrum of the real valued transforms is the
+# spectrum of the inverse transform.
+TWIDDLE_RECURRENCE = "    av = av + (av * c - bv * s2)\n"
+TWIDDLE_RECURRENCE_BROKEN = "    av = av + (av * c + bv * s2)\n"
+
 
 def sha256(path: Path) -> str:
     return hashlib.sha256(path.read_bytes()).hexdigest()
@@ -118,10 +133,21 @@ def run_tests() -> tuple[int, str]:
     return proc.returncode, (proc.stdout or "") + (proc.stderr or "")
 
 
-def report(name: str, code: int, output: str) -> bool:
-    """Prints the outcome of a control and says whether it was as expected."""
-    failed = [line for line in output.splitlines() if "failed:" in line]
+def report(name: str, code: int, output: str) -> tuple[bool, dict[str, int]]:
+    """Prints the outcome of a control and says whether it was as expected.
+
+    It returns whether the suite was red and how many failures each test file
+    contributed, so that a control can ask for the file that has to catch its
+    break.
+    """
     summary = [line for line in output.splitlines() if "Total tests:" in line]
+    # The lines of the failures, without the summary line: the summary carries
+    # a "failed:" of its own and would be counted as a failure.
+    failures = [
+        line
+        for line in output.splitlines()
+        if "failed:" in line and "Total tests:" not in line
+    ]
     red = code != 0
     print(f"[{name}] suite is {'RED' if red else 'GREEN'} (exit {code})")
     for line in summary:
@@ -129,15 +155,15 @@ def report(name: str, code: int, output: str) -> bool:
     # How many failures each test file contributed, so that it is visible
     # which part of the suite caught the break.
     per_file: dict[str, int] = {}
-    for line in failed:
+    for line in failures:
         match = re.search(r"test (\S+\.mbt):", line)
         source = match.group(1) if match else line.split("]")[0].strip("[")
         per_file[source] = per_file.get(source, 0) + 1
     for source, count in sorted(per_file.items()):
         print(f"[{name}]   {count} failures in {source}")
-    for line in failed[:3]:
+    for line in failures[:3]:
         print(f"[{name}]   {line.strip()}")
-    return red
+    return red, per_file
 
 
 def control(
@@ -146,8 +172,14 @@ def control(
     new: str,
     target: Path = TARGET,
     backup: Path = BACKUP,
+    expect: str | None = None,
 ) -> bool:
-    """Breaks the kernel, checks that the suite turns red, restores it."""
+    """Breaks the kernel, checks that the suite turns red, restores it.
+
+    `expect` names a test file that has to contribute a failure: a break that
+    is only caught by the parity suite does not prove that the test of the
+    broken part has teeth.
+    """
     original = target.read_text(encoding="utf-8")
     if original.count(old) != 1:
         print(f"[{name}] SKIPPED: the anchor was not found exactly once")
@@ -158,7 +190,11 @@ def control(
     try:
         target.write_text(original.replace(old, new), encoding="utf-8", newline="")
         code, output = run_tests()
-        return report(name, code, output)
+        red, per_file = report(name, code, output)
+        if red and expect is not None and expect not in per_file:
+            print(f"[{name}] FAILED: the break was not caught by {expect}")
+            return False
+        return red
     finally:
         shutil.copy2(backup, target)
         after = sha256(target)
@@ -191,7 +227,8 @@ def control_regex(
             return False
         target.write_text(broken, encoding="utf-8", newline="")
         code, output = run_tests()
-        return report(name, code, output)
+        red, _ = report(name, code, output)
+        return red
     finally:
         shutil.copy2(backup, target)
         after = sha256(target)
@@ -238,6 +275,14 @@ def main() -> int:
         control("the plan cache", CACHE, CACHE_BROKEN),
         control_regex("the positions of the butterflies", POSITION, POSITION_BROKEN),
         control("the dispatch of the stages", DISPATCH, DISPATCH_BROKEN, KERNELS, BACKUP_KERNELS),
+        control(
+            "the twiddle factors of the rotation",
+            TWIDDLE_RECURRENCE,
+            TWIDDLE_RECURRENCE_BROKEN,
+            TWIDDLE,
+            BACKUP_TWIDDLE,
+            expect="twiddle_wbtest.mbt",
+        ),
     ]
     stress_ok = stress("a tiny plan cache budget", BUDGET, BUDGET_TINY)
     if not all(results) or not stress_ok:
