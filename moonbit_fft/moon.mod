@@ -1,11 +1,21 @@
 name = "riantr/moonbit_fft"
 
-version = "0.1.2"
+version = "0.1.3"
 
 readme = "README.md"
 
-license = "Apache-2.0"
+license = "MIT"
 
-description = "MoonBit port of the imglib2-fft2 N-dimensional FFT algorithm"
+description = "MoonBit port of the imglib2-fft2 N-dimensional FFT: image transforms, diffraction, filtering, modulation analysis and correlation"
 
-keywords = [ "fft", "dft", "image", "signal-processing" ]
+keywords = [
+  "fft",
+  "dft",
+  "multidimensional",
+  "image",
+  "signal-processing",
+  "crystallography",
+  "denoising",
+  "ofdm",
+  "correlation",
+]
