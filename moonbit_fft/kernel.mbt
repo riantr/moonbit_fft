@@ -110,11 +110,55 @@ fn dft_from_to_plan(
 }
 
 ///|
+/// The transform of the `nfft` real samples of `rx` into the `nfft / 2`
+/// complex points of `dst`, with the packing of the real transform.
+///
+/// The real samples are packed into complex points the way the original
+/// packs them: the sample `2 * j` is the real part of the point `j` and the
+/// sample `2 * j + 1` is its imaginary part, and the whole signal is scaled
+/// by one half.
+///
+/// The packing happens while the samples are copied into the working buffer
+/// of the plan, so the scaled copy of the samples does not have to exist:
+/// the copy of the samples and the copy of the complex points into the
+/// working buffer are one pass instead of two.
+fn dft_from_scaled_reals(
+  sign : Int32,
+  plan : FftPlan,
+  rx : Array[Float],
+  dst : Array[Float],
+) -> Unit {
+  let n = plan.n
+  let re = plan.buf_re
+  let im = plan.buf_im
+  let inverse = sign > 0
+  let half = Float::from_double(0.5)
+  let mut j = 0
+  while j < n {
+    let vr = (half * rx[2 * j]).to_double()
+    let vi = (half * rx[2 * j + 1]).to_double()
+    re[j] = vr
+    im[j] = if inverse { -vi } else { vi }
+    j = j + 1
+  }
+  dft_plan(plan, re, im)
+  j = 0
+  while j < n {
+    let vr = re[j]
+    let vi = im[j]
+    dst[2 * j] = Float::from_double(vr)
+    dst[2 * j + 1] = Float::from_double(if inverse { -vi } else { vi })
+    j = j + 1
+  }
+}
+
+///|
 /// Complex-to-complex FFT of a fixed length.
 ///
 /// Mirrors `edu.mines.jtk.dsp.FftComplex`.
 pub struct FftComplex {
   n : Int32
+  priv single : Bool
 }
 
 ///|
@@ -125,7 +169,32 @@ pub fn FftComplex::new(n : Int32) -> FftComplex {
   if !nfft_valid(n) {
     abort("FftComplex: " + n.to_string() + " is not a valid FFT length")
   }
-  { n, }
+  { n, single: false, }
+}
+
+///|
+/// Creates a complex FFT of length `n` that computes the transform in single
+/// precision.
+///
+/// The transform is the same transform as the one of `FftComplex::new`, and it
+/// is computed in single precision: the accumulation of the stages is single
+/// precision, and the spectrum comes out of it in single precision.  The
+/// precision contract of the path is in the README of the module; the short
+/// version is that it trades the accuracy of the double precision path for
+/// the layout that a vector unit can read, and that the double precision path
+/// is the one that reproduces the Java original.
+///
+/// This is an **opt in**: every other entry of the module keeps the double
+/// precision behaviour.
+///
+/// `n` must be a valid FFT length, see `nfft_valid`.
+pub fn FftComplex::new_f32(n : Int32) -> FftComplex {
+  if !nfft_valid(n) {
+    abort(
+      "FftComplex::new_f32: " + n.to_string() + " is not a valid FFT length",
+    )
+  }
+  { n, single: true, }
 }
 
 ///|
@@ -153,7 +222,11 @@ pub fn FftComplex::complex_to_complex(
   }
   // The transform reads the input of `cx` and writes the spectrum into `cy`,
   // so the input does not have to be copied into the output first.
-  dft_from_to(sign, n, cx, cy)
+  if self.single {
+    dft_from_to_f32(sign, plan_for32(n), cx, cy)
+  } else {
+    dft_from_to(sign, n, cx, cy)
+  }
 }
 
 ///|
@@ -224,12 +297,10 @@ pub fn FftReal::real_to_complex(
   if rx.length() < nfft || cy.length() < nfft + 2 {
     abort("FftReal: array too short")
   }
-  let mut i = nfft - 1
-  while i >= 0 {
-    cy[i] = Float::from_double(0.5) * rx[i]
-    i = i - 1
-  }
-  dft_inplace(sign, nfft / 2, cy)
+  // The samples are packed into the complex points while they are copied
+  // into the working buffer of the plan, so the scaled copy of the samples
+  // does not have to exist.
+  dft_from_scaled_reals(sign, plan_for(nfft / 2), rx, cy)
   // The first and the last bin of the spectrum are not covered by the
   // rotation below, they are computed from the DC bin of the half length
   // transform instead.  Both of them are real.
@@ -238,17 +309,18 @@ pub fn FftReal::real_to_complex(
   cy[0] = two * (cy[0] + cy[1])
   cy[nfft + 1] = Float::from_int(0)
   cy[1] = Float::from_int(0)
-  // rotation of the conjugate symmetric spectrum; the twiddle factor is
-  // advanced by a recurrence instead of a trigonometric call
-  let theta = sign.to_double() * two_pi / nfft.to_double()
-  let wt = @math.sin(0.5 * theta)
-  let c = -2.0 * wt * wt
-  let s2 = @math.sin(theta)
-  let mut a = 1.0 + c
-  let mut b = s2
+  // rotation of the conjugate symmetric spectrum; the twiddle factors are
+  // read from the table of the length, they are the values of the recurrence
+  // of the original, so the spectrum is the same
+  let twiddles = twiddles_for(nfft, sign)
+  let ta = twiddles.a
+  let tb = twiddles.b
   let mut k = 2
   let mut m = nfft - 2
+  let mut j = 0
   while k <= m {
+    let a = ta[j]
+    let b = tb[j]
     let r1 = cy[k] + cy[m]
     let i1 = cy[k + 1] + cy[m + 1]
     let r2 = cy[k] - cy[m]
@@ -259,9 +331,7 @@ pub fn FftReal::real_to_complex(
     cy[k + 1] = t24 + i2
     cy[m] = r1 - t23
     cy[m + 1] = t24 - i2
-    let old_a = a
-    a = a + (a * c - b * s2)
-    b = b + (b * c + old_a * s2)
+    j = j + 1
     k = k + 2
     m = m - 2
   }
@@ -285,35 +355,34 @@ pub fn FftReal::complex_to_real(
   if cx.length() < nfft + 2 || ry.length() < nfft {
     abort("FftReal: array too short")
   }
-  let mut i = nfft - 1
-  while i >= 2 {
-    ry[i] = cx[i]
-    i = i - 1
-  }
+  // The rotation below reads the spectrum in `cx` and writes the rotated
+  // spectrum into `ry`, so the spectrum does not have to be copied into `ry`
+  // before the rotation.
   ry[1] = cx[0] - cx[nfft]
   ry[0] = cx[0] + cx[nfft]
-  let theta = (-sign).to_double() * two_pi / nfft.to_double()
-  let wt = @math.sin(0.5 * theta)
-  let c = -2.0 * wt * wt
-  let s2 = @math.sin(theta)
-  let mut a = 1.0 + c
-  let mut b = s2
+  // rotation of the conjugate symmetric spectrum; the twiddle factors are
+  // read from the table of the length, they are the values of the recurrence
+  // of the original, so the spectrum is the same
+  let twiddles = twiddles_for(nfft, -sign)
+  let ta = twiddles.a
+  let tb = twiddles.b
   let mut k = 2
   let mut m = nfft - 2
+  let mut j = 0
   while k <= m {
-    let r1 = ry[k] + ry[m]
-    let i1 = ry[k + 1] + ry[m + 1]
-    let r2 = ry[k] - ry[m]
-    let i2 = ry[k + 1] - ry[m + 1]
+    let a = ta[j]
+    let b = tb[j]
+    let r1 = cx[k] + cx[m]
+    let i1 = cx[k + 1] + cx[m + 1]
+    let r2 = cx[k] - cx[m]
+    let i2 = cx[k + 1] - cx[m + 1]
     let t22 = Float::from_double(b * r2.to_double() - a * i1.to_double())
     let t23 = Float::from_double(b * i1.to_double() + a * r2.to_double())
     ry[k] = r1 + t22
     ry[k + 1] = t23 + i2
     ry[m] = r1 - t22
     ry[m + 1] = t23 - i2
-    let old_a = a
-    a = a + (a * c - b * s2)
-    b = b + (b * c + old_a * s2)
+    j = j + 1
     k = k + 2
     m = m - 2
   }

@@ -84,10 +84,12 @@ pub fn ComplexImage::real_part(Self) -> Array[Float]
 
 pub struct FftComplex {
   n : Int32
+  // private fields
 }
 pub fn FftComplex::complex_to_complex(Self, Int32, Array[Float], Array[Float]) -> Unit
 pub fn FftComplex::ifft(Self, Array[Float], Array[Float]) -> Unit
 pub fn FftComplex::new(Int32) -> Self
+pub fn FftComplex::new_f32(Int32) -> Self
 pub fn FftComplex::nfft(Self) -> Int32
 
 pub struct FftPlan {

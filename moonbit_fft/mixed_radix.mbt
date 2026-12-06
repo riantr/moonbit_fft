@@ -77,6 +77,12 @@ pub struct FftPlan {
   priv buf_re : Array[Double]
   /// The imaginary parts of the working buffer of the transform.
   priv buf_im : Array[Double]
+  /// The real parts of the second working buffer, the one of the Stockham
+  /// autosort.  The buffer is empty when the Stockham is not the
+  /// implementation of the transform, so a plan costs what it cost before.
+  priv buf2_re : Array[Double]
+  /// The imaginary parts of the second working buffer.
+  priv buf2_im : Array[Double]
 }
 
 ///|
@@ -131,6 +137,18 @@ fn mod_inverse(m : Int32, r : Int32) -> Int32 {
 ///|
 /// Builds the transform plan of a length.
 fn build_plan(n : Int32) -> FftPlan {
+  build_plan_with(n, use_stockham)
+}
+
+///|
+/// Builds the transform plan of a length, with or without the second working
+/// buffer.
+///
+/// The second buffer belongs to the Stockham autosort.  The cached plans only
+/// carry it when the Stockham is the implementation of the transform, so that
+/// the default path costs the memory it cost before; a caller that runs both
+/// implementations builds its own plan with it.
+fn build_plan_with(n : Int32, with_stockham : Bool) -> FftPlan {
   let radix = coprime_factors(n)
   let k = radix.length()
   let m = Array::Array(capacity=k)
@@ -147,7 +165,11 @@ fn build_plan(n : Int32) -> FftPlan {
   // transform does not allocate.
   let buf_re = zerosd(n)
   let buf_im = zerosd(n)
-  { n, radix, m, kfac, buf_re, buf_im, }
+  // The second buffer belongs to the Stockham autosort; it is only there
+  // when the Stockham is the implementation of the transform.
+  let buf2_re = if with_stockham { zerosd(n) } else { Array::Array(capacity=0) }
+  let buf2_im = if with_stockham { zerosd(n) } else { Array::Array(capacity=0) }
+  { n, radix, m, kfac, buf_re, buf_im, buf2_re, buf2_im, }
 }
 
 ///|
@@ -184,18 +206,34 @@ fn plan_for(n : Int32) -> FftPlan {
     None => {
       let plan = build_plan(n)
       if plan_cache_cost[0] + n > plan_cache_budget {
-        let mut i = 0
-        while i < plan_cache.length() {
-          plan_cache[i] = None
-          i = i + 1
-        }
-        plan_cache_cost[0] = 0
+        clear_plan_caches()
       }
       plan_cache[index] = Some(plan)
       plan_cache_cost[0] = plan_cache_cost[0] + n
       plan
     }
   }
+}
+
+///|
+/// Empties the caches of the plans, so that the memory they hold is given
+/// back.
+///
+/// The cache of the single precision plans is emptied with it: the two share
+/// one budget, so that the plans of the module hold at most
+/// `plan_cache_budget` elements in total.
+fn clear_plan_caches() -> Unit {
+  let mut i = 0
+  while i < plan_cache.length() {
+    plan_cache[i] = None
+    i = i + 1
+  }
+  let mut j = 0
+  while j < plan_cache32.length() {
+    plan_cache32[j] = None
+    j = j + 1
+  }
+  plan_cache_cost[0] = 0
 }
 
 ///|
@@ -207,6 +245,26 @@ fn plan_for(n : Int32) -> FftPlan {
 /// is the conjugate of the forward transform of the conjugated input, the
 /// caller takes care of that.
 fn dft_plan(plan : FftPlan, re : Array[Double], im : Array[Double]) -> Unit {
+  if use_stockham {
+    // The Stockham autosort of stockham.mbt, the candidate of the
+    // vector workstream; it is not the default yet.
+    stockham_plan(plan, re, im)
+  } else {
+    prime_factor_plan(plan, re, im)
+  }
+}
+
+///|
+/// The prime factor transform of `mixed_radix.mbt`, in place.
+///
+/// The Stockham autosort of `stockham.mbt` computes the same transform with
+/// the butterflies of a stage in contiguous blocks; the prime factor
+/// transform is the default.
+fn prime_factor_plan(
+  plan : FftPlan,
+  re : Array[Double],
+  im : Array[Double],
+) -> Unit {
   let radices = plan.radix
   let counts = plan.m
   let twists = plan.kfac
