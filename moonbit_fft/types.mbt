@@ -171,6 +171,9 @@ pub fn Interval::new(dims : Array[Int32]) -> Interval {
 ///|
 /// The extent of the interval along dimension `d`.
 pub fn Interval::dimension(self : Interval, d : Int32) -> Int32 {
+  if d < 0 || d >= self.min.length() || d >= self.max.length() {
+    abort("Interval::dimension: the dimension is out of range")
+  }
   self.max[d] - self.min[d] + 1
 }
 

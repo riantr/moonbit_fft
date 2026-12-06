@@ -940,6 +940,40 @@ the original.
 python tools\verify_goodthomas.py
 ```
 
+### QA with the moonx tools
+
+Three QA tools of the MoonBit ecosystem were run against the module with
+`moonx 0.1.20261126` on 2026-12-06:
+
+```powershell
+moonx riantr/moonbit_static_analysis@latest
+moonx riantr/LunaFlow@latest
+moonx riantr/LunaShield@latest .
+```
+
+* `moonbit_static_analysis` scanned 51 files and found **no defects** in any
+  of them.  The only output are `MSA-001` structural notices, which report
+  that `if` expressions and anonymous function literals are outside the
+  subset the frontend analyses - they are read but not analysed - and they
+  are limits of the analyzer, not defects of the sources.
+* `LunaFlow` traced 41 files and 1 926 functions and reported **no dead
+  code, no unreachable code and no infinite loop**.  Its taint analysis
+  takes the parameters of the entry function as sources and array-index
+  expressions and allocation sizes as sinks - "the observed propagation,
+  not a may-analysis over all inputs", as its own documentation puts it -
+  so every function of a numeric library that indexes an array by its
+  parameter reports `TAINT-INDEX` by construction.  In this module those
+  hits are the kernels of the transform, the per-dimension methods and the
+  examples, whose indices are in bounds by construction and whose entry
+  points validate their extents.  `Interval::dimension`, a public reader
+  that indexes by its parameter, was hardened regardless: it now aborts
+  with a message on an out-of-range dimension instead of indexing out of
+  bounds, and the guard covers both arrays of the interval.  The reports
+  and the per-package traces are written to `_build/qa/lunaflow/`, which is
+  not tracked.
+* `LunaShield` scanned the same 41 files with **0 findings and 0 warnings**
+  across all severities.
+
 ## License
 
 MIT, see [`../LICENSE`](../LICENSE).
